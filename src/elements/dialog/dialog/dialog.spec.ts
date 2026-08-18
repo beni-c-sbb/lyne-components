@@ -39,6 +39,36 @@ async function openDialog(element: SbbDialogElement): Promise<void> {
   expect(element).to.match(':popover-open');
 }
 
+class MockVisualViewport extends EventTarget {
+  public height: number;
+  public offsetTop: number;
+  public readonly listenerSignals: AbortSignal[] = [];
+
+  public constructor(height: number, offsetTop: number = 0) {
+    super();
+    this.height = height;
+    this.offsetTop = offsetTop;
+  }
+
+  public override addEventListener(
+    type: string,
+    callback: EventListenerOrEventListenerObject | null,
+    options?: boolean | AddEventListenerOptions,
+  ): void {
+    if (typeof options === 'object' && options.signal) {
+      this.listenerSignals.push(options.signal);
+    }
+    super.addEventListener(type, callback, options);
+  }
+}
+
+function setVisualViewport(visualViewport?: MockVisualViewport): void {
+  Object.defineProperty(window, 'visualViewport', {
+    configurable: true,
+    value: visualViewport,
+  });
+}
+
 describe('sbb-dialog', () => {
   describe('basic', () => {
     let element: SbbDialogElement, ariaLiveRef: HTMLElement;
@@ -572,6 +602,135 @@ describe('sbb-dialog', () => {
       await sendKeys({ press: 'Escape' });
       expect(element.isOpen).to.be.false;
       expect(document.activeElement).not.to.be.equal(trigger);
+    });
+  });
+
+  describe('with visual viewport', () => {
+    let element: SbbDialogElement;
+    let visualViewportDescriptor: PropertyDescriptor | undefined;
+
+    beforeEach(async () => {
+      visualViewportDescriptor = Object.getOwnPropertyDescriptor(window, 'visualViewport');
+      await setViewport({ width: 390, height: 800 });
+    });
+
+    afterEach(() => {
+      if (visualViewportDescriptor) {
+        Object.defineProperty(window, 'visualViewport', visualViewportDescriptor);
+      } else {
+        delete (window as { visualViewport?: VisualViewport }).visualViewport;
+      }
+    });
+
+    it('captures the layout viewport before initial focus and updates the keyboard inset', async () => {
+      const visualViewport = new MockVisualViewport(500, 20);
+      setVisualViewport(visualViewport);
+      element = await fixture(html`
+        <sbb-dialog>
+          <sbb-dialog-content><input sbb-focus-initial /></sbb-dialog-content>
+        </sbb-dialog>
+      `);
+      const input = element.querySelector('input')!;
+      const layoutViewportHeight = document.documentElement.clientHeight;
+      let layoutHeightOnFocus = '';
+
+      input.addEventListener(
+        'focus',
+        () => {
+          layoutHeightOnFocus = element.style.getPropertyValue('--_sbb-dialog-layout-height');
+          visualViewport.height = 400;
+          visualViewport.offsetTop = 30;
+          visualViewport.dispatchEvent(new Event('resize'));
+        },
+        { once: true },
+      );
+
+      await openDialog(element);
+
+      expect(layoutHeightOnFocus).to.be.equal(`${layoutViewportHeight}px`);
+      expect(element.style.getPropertyValue('--_sbb-dialog-visual-height')).to.be.equal('400px');
+      expect(element.style.getPropertyValue('--_sbb-dialog-bottom-inset')).to.be.equal(
+        `${layoutViewportHeight - 400 - 30}px`,
+      );
+    });
+
+    it('accounts for visual viewport scrolling and clamps the bottom inset', async () => {
+      const visualViewport = new MockVisualViewport(500);
+      setVisualViewport(visualViewport);
+      element = await fixture(
+        html`<sbb-dialog><sbb-dialog-content></sbb-dialog-content></sbb-dialog>`,
+      );
+      const layoutViewportHeight = document.documentElement.clientHeight;
+
+      await openDialog(element);
+      visualViewport.offsetTop = 100;
+      visualViewport.dispatchEvent(new Event('scroll'));
+
+      expect(element.style.getPropertyValue('--_sbb-dialog-bottom-inset')).to.be.equal(
+        `${layoutViewportHeight - 500 - 100}px`,
+      );
+
+      visualViewport.height = layoutViewportHeight;
+      visualViewport.dispatchEvent(new Event('resize'));
+      expect(element.style.getPropertyValue('--_sbb-dialog-bottom-inset')).to.be.equal('0px');
+    });
+
+    it('updates the layout viewport after an orientation change', async () => {
+      const visualViewport = new MockVisualViewport(500);
+      setVisualViewport(visualViewport);
+      element = await fixture(
+        html`<sbb-dialog><sbb-dialog-content></sbb-dialog-content></sbb-dialog>`,
+      );
+      await openDialog(element);
+
+      await setViewport({ width: 800, height: 390 });
+      visualViewport.height = 300;
+      visualViewport.dispatchEvent(new Event('resize'));
+
+      expect(element.style.getPropertyValue('--_sbb-dialog-layout-height')).to.be.equal('390px');
+      expect(element.style.getPropertyValue('--_sbb-dialog-bottom-inset')).to.be.equal('90px');
+    });
+
+    it('keeps the default layout without visualViewport', async () => {
+      setVisualViewport();
+      element = await fixture(
+        html`<sbb-dialog><sbb-dialog-content></sbb-dialog-content></sbb-dialog>`,
+      );
+
+      await openDialog(element);
+
+      expect(element).not.to.match(':state(visual-viewport)');
+      expect(element.style.getPropertyValue('--_sbb-dialog-layout-height')).to.be.equal('');
+      expect(element.style.getPropertyValue('--_sbb-dialog-visual-height')).to.be.equal('');
+      expect(element.style.getPropertyValue('--_sbb-dialog-bottom-inset')).to.be.equal('');
+    });
+
+    it('cleans up viewport listeners on close, repeated opens, and disconnect', async () => {
+      const visualViewport = new MockVisualViewport(500);
+      setVisualViewport(visualViewport);
+      element = await fixture(
+        html`<sbb-dialog><sbb-dialog-content></sbb-dialog-content></sbb-dialog>`,
+      );
+
+      await openDialog(element);
+      expect(visualViewport.listenerSignals).to.have.length(2);
+      expect(visualViewport.listenerSignals.every((signal) => !signal.aborted)).to.be.true;
+      expect(element).to.match(':state(visual-viewport)');
+
+      element.close();
+      await waitForLitRender(element);
+      expect(visualViewport.listenerSignals.every((signal) => signal.aborted)).to.be.true;
+      expect(element).not.to.match(':state(visual-viewport)');
+      expect(element.style.getPropertyValue('--_sbb-dialog-bottom-inset')).to.be.equal('');
+
+      await openDialog(element);
+      expect(visualViewport.listenerSignals).to.have.length(4);
+      expect(visualViewport.listenerSignals.slice(0, 2).every((signal) => signal.aborted)).to.be
+        .true;
+      expect(visualViewport.listenerSignals.slice(2).every((signal) => !signal.aborted)).to.be.true;
+
+      element.remove();
+      expect(visualViewport.listenerSignals.every((signal) => signal.aborted)).to.be.true;
     });
   });
 

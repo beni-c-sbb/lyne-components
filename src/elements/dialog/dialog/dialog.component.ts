@@ -51,6 +51,8 @@ export class SbbDialogElement extends SbbOverlayBaseElement {
 
   private _dialogElement?: HTMLElement;
   private _isPointerDownEventOnDialog: boolean = false;
+  private _layoutViewportHeight: number = 0;
+  private _layoutViewportWidth: number = 0;
   protected closeAttribute: string = 'sbb-dialog-close';
   protected override closeTag: string = 'sbb-dialog-close-button';
 
@@ -76,6 +78,11 @@ export class SbbDialogElement extends SbbOverlayBaseElement {
     return isZeroAnimationDuration(this, '--sbb-dialog-animation-duration');
   }
 
+  public override disconnectedCallback(): void {
+    this._resetViewportProperties();
+    super.disconnectedCallback();
+  }
+
   protected handleClosing(): void {
     const contentElement = this._contentElement();
 
@@ -89,6 +96,7 @@ export class SbbDialogElement extends SbbOverlayBaseElement {
       this.lastFocusedElement?.focus();
     }
     this.openOverlayController?.abort();
+    this._resetViewportProperties();
     this.focusTrapController.enabled = false;
     if (contentElement) {
       this._dialogContentResizeObserver.hostDisconnected();
@@ -105,6 +113,9 @@ export class SbbDialogElement extends SbbOverlayBaseElement {
   protected handleOpening(): void {
     this.state = 'opened';
     this.inertController.activate();
+    // Capture the layout viewport before focusing, since focusing can open the virtual keyboard
+    // and immediately resize the visual viewport on iOS.
+    this._startViewportTracking();
     this.focusTrapController.focusInitialElement();
     this.focusTrapController.enabled = true;
     // Use timeout to read label after focused element
@@ -194,6 +205,65 @@ export class SbbDialogElement extends SbbOverlayBaseElement {
         (contentElement?.scrollHeight ?? 0),
     );
   }
+
+  // TODO: Replace this VisualViewport bridge and the corresponding `visual-viewport` styles with
+  // the VirtualKeyboard API and `env(keyboard-inset-height)` once WebKit supports them.
+  // https://bugs.webkit.org/show_bug.cgi?id=230225
+  private _startViewportTracking(): void {
+    const visualViewport = window.visualViewport;
+    const signal = this.openOverlayController?.signal;
+    if (!visualViewport || !signal) {
+      return;
+    }
+
+    this._captureLayoutViewport();
+
+    const options = { passive: true, signal };
+
+    visualViewport.addEventListener('resize', this._updateViewportProperties, options);
+    visualViewport.addEventListener('scroll', this._updateViewportProperties, options);
+
+    this.toggleState('visual-viewport', true);
+    this._updateViewportProperties();
+  }
+
+  private _resetViewportProperties(): void {
+    this.toggleState('visual-viewport', false);
+    this.style.removeProperty('--_sbb-dialog-layout-height');
+    this.style.removeProperty('--_sbb-dialog-layout-offset-top');
+    this.style.removeProperty('--_sbb-dialog-visual-height');
+    this.style.removeProperty('--_sbb-dialog-bottom-inset');
+  }
+
+  private _captureLayoutViewport(): void {
+    this._layoutViewportHeight = document.documentElement.clientHeight || window.innerHeight;
+    this._layoutViewportWidth = document.documentElement.clientWidth || window.innerWidth;
+  }
+
+  private _updateViewportProperties = (): void => {
+    const visualViewport = window.visualViewport;
+    if (!visualViewport) {
+      return;
+    }
+
+    const layoutViewportWidth = document.documentElement.clientWidth || window.innerWidth;
+
+    // Re-capture on width changes, normally caused by orientation. Height-only changes can be
+    // caused by the keyboard and must preserve the pre-focus layout height.
+    if (layoutViewportWidth !== this._layoutViewportWidth) {
+      this._captureLayoutViewport();
+    }
+
+    const bottomInset = Math.max(
+      0,
+      this._layoutViewportHeight - visualViewport.height - visualViewport.offsetTop,
+    );
+
+    this.style.setProperty('--_sbb-dialog-layout-height', `${this._layoutViewportHeight}px`);
+    this.style.setProperty('--_sbb-dialog-layout-offset-top', `${window.scrollY}px`);
+    this.style.setProperty('--_sbb-dialog-visual-height', `${visualViewport.height}px`);
+    this.style.setProperty('--_sbb-dialog-bottom-inset', `${bottomInset}px`);
+  };
 
   private _contentElement(): SbbDialogContentElement | null {
     return this.querySelector('sbb-dialog-content');

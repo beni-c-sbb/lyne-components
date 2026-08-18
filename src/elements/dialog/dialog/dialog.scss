@@ -136,6 +136,38 @@
   }
 }
 
+@include sbb.mq($to: small) {
+  :host(:state(visual-viewport)) {
+    position: absolute;
+    inset-block: var(--_sbb-dialog-layout-offset-top) auto;
+    block-size: var(--_sbb-dialog-layout-height);
+  }
+
+  :host(:state(visual-viewport)) .sbb-dialog__container,
+  :host(:state(visual-viewport)) .sbb-dialog__container::before {
+    position: absolute;
+    inset: 0;
+  }
+
+  :host(:state(visual-viewport)) .sbb-dialog {
+    inset-block-end: var(--_sbb-dialog-bottom-inset);
+    max-height: min(
+      var(--_sbb-dialog-max-height),
+      calc(var(--_sbb-dialog-visual-height) - var(--sbb-spacing-fixed-6x))
+    );
+
+    &::after {
+      content: '';
+      pointer-events: none;
+      position: absolute;
+      inset-block-start: 100%;
+      inset-inline: 0;
+      block-size: var(--_sbb-dialog-bottom-inset);
+      background-color: inherit;
+    }
+  }
+}
+
 :host(:state(has-intermediate-element)) ::slotted(:first-child),
 .sbb-dialog__wrapper {
   display: flex;
